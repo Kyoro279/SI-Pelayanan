@@ -47,7 +47,9 @@ function renderTable(data) {
     data.forEach(akun => {
         const tr = document.createElement('tr');
 
-        const safeRole = akun.role || 'Servant'; // Fallback kalo di database kosong, anggap aja Servant
+        // Jika di database masih ada sisa role 'Worship Leader', tampilkan sebagai 'Servant'
+        const rawRole = akun.role || 'Servant';
+        const safeRole = rawRole.toLowerCase() === 'worship leader' ? 'Servant' : rawRole;
         // Buat ID unik untuk class CSS warna Role
         const roleClass = `role-${safeRole.replace(/\s+/g, '').toLowerCase()}`;
 
@@ -59,7 +61,6 @@ function renderTable(data) {
                 <select class="role-select ${roleClass}" onchange="handleRoleChange('${akun.email}', this)">
                     <option value="Admin" ${safeRole === 'Admin' ? 'selected' : ''}>Admin</option>
                     <option value="Worship Planner" ${safeRole === 'Worship Planner' ? 'selected' : ''}>Worship Planner</option>
-                    <option value="Worship Leader" ${safeRole === 'Worship Leader' ? 'selected' : ''}>Worship Leader</option>
                     <option value="Music Director" ${safeRole === 'Music Director' ? 'selected' : ''}>Music Director</option>
                     <option value="Servant" ${safeRole === 'Servant' ? 'selected' : ''}>Servant</option>
                 </select>

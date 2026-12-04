@@ -95,31 +95,37 @@
                         <div class="empty-lagu">Belum ada lagu.</div>
                     </div>
 
-                    <!-- Form Tambah Lagu (Inline) -->
+                    <!-- Form Tambah Beberapa Lagu Sekaligus (Inline Multi-Select) -->
                     <div class="card form-tambah-lagu" id="form-tambah-lagu" style="display: none;">
-                        <select id="select-lagu">
-                            <option value="">Cari Nama Lagu</option>
-                        </select>
-                        <div class="key-selector">
-                            <label>Nada Dasar (Key):</label>
-                            <select id="select-key" class="select-css">
-                                <option value="C">C</option>
-                                <option value="C#">C# / Db</option>
-                                <option value="D">D</option>
-                                <option value="D#">D# / Eb</option>
-                                <option value="E">E</option>
-                                <option value="F">F</option>
-                                <option value="F#">F# / Gb</option>
-                                <option value="G">G</option>
-                                <option value="G#">G# / Ab</option>
-                                <option value="A">A</option>
-                                <option value="A#">A# / Bb</option>
-                                <option value="B">B</option>
+                        <div class="multi-picker-header">
+                            <h4>Pilih Lagu dari Bank Lagu</h4>
+                            <span class="selected-count-badge" id="selected-songs-count">0 dipilih</span>
+                        </div>
+
+                        <div class="multi-picker-search-row">
+                            <div class="picker-search-wrapper">
+                                <i class="ph ph-magnifying-glass"></i>
+                                <input type="text" id="search-bank-lagu" placeholder="Cari judul lagu atau penyanyi...">
+                            </div>
+                            <select id="filter-bank-lagu-kategori" class="select-css picker-cat-select">
+                                <option value="all">Semua</option>
+                                <option value="Worship">Worship</option>
+                                <option value="Praise">Praise</option>
                             </select>
                         </div>
+
+                        <div class="bank-lagu-picker-list" id="bank-lagu-picker-list">
+                            <div class="empty-lagu">Memuat daftar lagu...</div>
+                        </div>
+
+                        <div class="selected-songs-section" id="selected-songs-section" style="display: none;">
+                            <div class="selected-songs-title">Lagu yang akan ditambahkan (atur nada dasar):</div>
+                            <div class="selected-songs-queue" id="selected-songs-queue"></div>
+                        </div>
+
                         <div class="form-actions">
-                            <button class="btn-masukkan" id="btn-submit-lagu">Masukkan</button>
-                            <button class="btn-batal" id="btn-cancel-lagu">Batal</button>
+                            <button type="button" class="btn-masukkan" id="btn-submit-lagu">Masukkan Lagu</button>
+                            <button type="button" class="btn-batal" id="btn-cancel-lagu">Batal</button>
                         </div>
                     </div>
                 </div>

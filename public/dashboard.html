@@ -25,7 +25,8 @@
                 const email = session.user.email;
                 const metadata = session.user.user_metadata || {};
                 const fullName = window.userData ? window.userData.nama_lengkap : (metadata.full_name || email.split('@')[0]);
-                const role = window.userData ? window.userData.role : (window.isSuperAdmin ? 'Admin' : 'Servant');
+                const rawRole = window.userData ? window.userData.role : (window.isSuperAdmin ? 'Admin' : 'Servant');
+                const role = (rawRole && rawRole.trim().toLowerCase() === 'worship leader') ? 'Servant' : rawRole;
                 const roleClass = 'role-' + role.replace(/\s+/g, '').toLowerCase();
 
                 const headerNameEl = document.getElementById('header-user-name');

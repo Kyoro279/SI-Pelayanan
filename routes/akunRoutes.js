@@ -11,7 +11,17 @@ router.get('/', async (req, res) => {
             .order('nama_lengkap', { ascending: true });
 
         if (error) throw error;
-        res.json(data);
+
+        // Jika di database masih ada akun dengan role 'Worship Leader', ubah otomatis menjadi 'Servant'
+        const normalized = await Promise.all((data || []).map(async (u) => {
+            if (u.role && u.role.trim().toLowerCase() === 'worship leader') {
+                u.role = 'Servant';
+                await supabase.from('pengguna').update({ role: 'Servant' }).eq('id_pengguna', u.id_pengguna);
+            }
+            return u;
+        }));
+
+        res.json(normalized);
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -106,10 +116,17 @@ router.post('/login', async (req, res) => {
             return res.status(403).json({ error: "Akses ditolak: Akun Anda sedang dinonaktifkan." });
         }
 
+        // Ubah otomatis role 'Worship Leader' menjadi 'Servant' di database jika masih ada
+        let finalRole = data.role || 'Servant';
+        if (finalRole.trim().toLowerCase() === 'worship leader') {
+            finalRole = 'Servant';
+            await supabase.from('pengguna').update({ role: 'Servant' }).eq('id_pengguna', data.id_pengguna);
+        }
+
         res.status(200).json({
             id_pengguna: data.id_pengguna,
             nama_lengkap: data.nama_lengkap,
-            role: data.role
+            role: finalRole
         });
     } catch (err) {
         res.status(500).json({ error: err.message });

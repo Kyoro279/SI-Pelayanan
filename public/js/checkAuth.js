@@ -57,6 +57,10 @@ window.initAndCheckAuth = async function (options = {}) {
         } catch (_) { }
 
         if (cachedUser) {
+            if (cachedUser.role && cachedUser.role.trim().toLowerCase() === 'worship leader') {
+                cachedUser.role = 'Servant';
+                try { sessionStorage.setItem(USER_CACHE_KEY, JSON.stringify(cachedUser)); } catch (_) { }
+            }
             window.userData = cachedUser;
         } else {
             // cek emailnya di db pengguna (hanya saat pertama kali login / cache belum ada)
@@ -71,6 +75,9 @@ window.initAndCheckAuth = async function (options = {}) {
 
                 if (resCheck.ok) {
                     const checkData = await resCheck.json();
+                    if (checkData.role && checkData.role.trim().toLowerCase() === 'worship leader') {
+                        checkData.role = 'Servant';
+                    }
                     window.userData = {
                         ...checkData,
                         email: email

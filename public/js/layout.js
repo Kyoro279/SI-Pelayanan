@@ -217,8 +217,9 @@ async function setupSidebarLogic() {
     if (session && session.user) {
         // Ambil data nama dan role dari window.userData yang diset oleh authReady
         const isSuperAdmin = window.isSuperAdmin;
-        const originalRole = window.userData ? window.userData.role : (isSuperAdmin ? 'Admin' : 'Guest');
-        const role = originalRole.toLowerCase();
+        const rawRole = window.userData ? window.userData.role : (isSuperAdmin ? 'Admin' : 'Guest');
+        const originalRole = (rawRole && rawRole.trim().toLowerCase() === 'worship leader') ? 'Servant' : rawRole;
+        const role = originalRole.trim().toLowerCase();
         const metadata = session.user.user_metadata || {};
         const fullName = window.userData ? window.userData.nama_lengkap : (metadata.full_name || session.user.email.split('@')[0]);
         

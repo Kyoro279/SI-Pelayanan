@@ -112,7 +112,19 @@ async function handleSetlistMode(jadwalId, songIndexStr) {
         }
 
         //otomatis ubah transpose jika nada dasar di setlist jadwal berbeda dengan nada asli lagu
-        const rawTargetKey = (daftar[index].nada_dasar || '').trim();
+        let savedLocalKey = '';
+        if (!daftar[index].has_custom_key) {
+            try {
+                const rawMap = localStorage.getItem(`kitteens_schedule_keys_${jadwalId}`);
+                if (rawMap) {
+                    const parsedMap = JSON.parse(rawMap);
+                    const sId = daftar[index].id_lagu || daftar[index].id;
+                    savedLocalKey = parsedMap[`${index}_${sId}`] || '';
+                }
+            } catch (_) { }
+        }
+
+        const rawTargetKey = (daftar[index].has_custom_key ? daftar[index].nada_dasar : (savedLocalKey || daftar[index].nada_dasar || '')).trim();
         const targetKey = FLAT_TO_SHARP[rawTargetKey] || rawTargetKey;
         const rawSongKey = (currentSong.nada_dasar || '').trim();
         const songKey = FLAT_TO_SHARP[rawSongKey] || rawSongKey;

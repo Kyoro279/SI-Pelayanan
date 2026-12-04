@@ -18,6 +18,52 @@ const ROLE_LABELS = {
     usher: 'Usher'
 };
 
+// Penyimpanan nada dasar khusus per jadwal di memori server (fallback jika tabel jadwal_lagu belum memiliki kolom nada_dasar)
+const scheduleSongKeysMap = new Map();
+
+// Helper: Insert daftar lagu ke jadwal_lagu dengan dukungan nada_dasar per jadwal
+async function insertScheduleSongs(scheduleId, daftarLagu = []) {
+    // Bersihkan cache key lama untuk jadwal ini sebelum menyimpan daftar terbaru
+    const prefix = `${scheduleId}_`;
+    for (const k of Array.from(scheduleSongKeysMap.keys())) {
+        if (k.startsWith(prefix)) {
+            scheduleSongKeysMap.delete(k);
+        }
+    }
+
+    if (!Array.isArray(daftarLagu) || daftarLagu.length === 0) return;
+
+    const songsWithKey = daftarLagu
+        .filter(item => item && (item.id_lagu || item.id))
+        .map((item, idx) => {
+            const songId = item.id_lagu || item.id;
+            const urutan = idx + 1;
+            const nadaDasar = (item.nada_dasar || '').trim().substring(0, 2);
+            if (songId && nadaDasar) {
+                scheduleSongKeysMap.set(`${scheduleId}_${urutan}_${songId}`, nadaDasar);
+            }
+            return {
+                id_jadwal: scheduleId,
+                id_lagu: songId,
+                urutan,
+                ...(nadaDasar ? { nada_dasar: nadaDasar } : {})
+            };
+        });
+
+    if (songsWithKey.length === 0) return;
+
+    const { error } = await supabase.from('jadwal_lagu').insert(songsWithKey);
+    if (error) {
+        // Fallback jika tabel jadwal_lagu di Supabase belum memiliki kolom nada_dasar
+        const songsWithoutKey = songsWithKey.map(({ id_jadwal, id_lagu, urutan }) => ({
+            id_jadwal,
+            id_lagu,
+            urutan
+        }));
+        await supabase.from('jadwal_lagu').insert(songsWithoutKey);
+    }
+}
+
 // Normalisasi string peran ke key peran standar (contoh: "Worship Leader" -> "worship_leader")
 function normalizeRoleKey(peran) {
     if (!peran) return '';
@@ -138,16 +184,22 @@ async function fetchSchedulesFromDb(singleId = null) {
             .sort((a, b) => (a.urutan || 0) - (b.urutan || 0))
             .map((jl, idx) => {
                 const song = songMap.get(jl.id_lagu) || {};
+                const urutan = idx + 1;
+                const dbKey = (jl.nada_dasar || '').trim();
+                const memKey = scheduleSongKeysMap.get(`${j.id_jadwal}_${jl.urutan || urutan}_${jl.id_lagu}`) || scheduleSongKeysMap.get(`${j.id_jadwal}_${urutan}_${jl.id_lagu}`) || '';
+                const customKey = dbKey || memKey;
                 return {
                     id_lagu: jl.id_lagu,
                     id: jl.id_lagu,
-                    urutan: jl.urutan || (idx + 1),
+                    urutan,
                     judul: song.judul_lagu || '',
                     judul_lagu: song.judul_lagu || '',
                     pengarang: song.pengarang || '',
                     penyanyi: song.pengarang || '',
                     kategori: song.kategori || '',
-                    nada_dasar: song.nada_dasar || '',
+                    nada_dasar: (customKey || song.nada_dasar || '').trim(),
+                    nada_dasar_asli: (song.nada_dasar || '').trim(),
+                    has_custom_key: Boolean(customKey),
                     link_youtube: song.link_youtube || '',
                     chord_lirik: song.chord_lirik || ''
                 };
@@ -308,15 +360,7 @@ router.post('/', async (req, res) => {
 
         // Insert daftar lagu jika ada
         if (Array.isArray(daftar_lagu) && daftar_lagu.length > 0) {
-            const songsToInsert = daftar_lagu.map((item, idx) => ({
-                id_jadwal: createdId,
-                id_lagu: item.id_lagu || item.id,
-                urutan: item.urutan || (idx + 1)
-            })).filter(s => s.id_lagu);
-
-            if (songsToInsert.length > 0) {
-                await supabase.from('jadwal_lagu').insert(songsToInsert);
-            }
+            await insertScheduleSongs(createdId, daftar_lagu);
         }
 
         const fullSchedule = await fetchSchedulesFromDb(createdId);
@@ -426,16 +470,7 @@ router.put('/:id', async (req, res) => {
         // Update setlist lagu jika dikirimkan
         if (daftar_lagu !== undefined && Array.isArray(daftar_lagu)) {
             await supabase.from('jadwal_lagu').delete().eq('id_jadwal', intId);
-
-            const songsToInsert = daftar_lagu.map((item, idx) => ({
-                id_jadwal: intId,
-                id_lagu: item.id_lagu || item.id,
-                urutan: item.urutan || (idx + 1)
-            })).filter(s => s.id_lagu);
-
-            if (songsToInsert.length > 0) {
-                await supabase.from('jadwal_lagu').insert(songsToInsert);
-            }
+            await insertScheduleSongs(intId, daftar_lagu);
         }
 
         const updatedSchedule = await fetchSchedulesFromDb(intId);

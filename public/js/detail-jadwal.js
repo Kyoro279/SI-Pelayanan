@@ -28,18 +28,97 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
     }
 
-    // --- 3. PERIKSA HAK AKSES PENGGUNA (ROLE) ---
-    const role = window.userData ? (window.userData.role || '').toLowerCase() : (window.isSuperAdmin ? 'admin' : 'guest');
-    const canManageLaguJadwal = window.isSuperAdmin || role === 'admin' || role === 'worship planner' || role === 'worship leader';
+    // --- 3. PERIKSA HAK AKSES PENGGUNA (ADMIN / WP / SERVANT YANG TERJADWAL SEBAGAI WORSHIP LEADER) ---
+    const role = window.userData ? (window.userData.role || '').trim().toLowerCase() : (window.isSuperAdmin ? 'admin' : 'guest');
+    const isAdminOrWp = window.isSuperAdmin || role === 'admin' || role === 'worship planner' || role === 'wp';
+    let canManageLaguJadwal = isAdminOrWp;
 
+    // Sembunyikan dulu tombol kelola lagu sampai data jadwal selesai diperiksa
     if (!canManageLaguJadwal) {
         document.querySelectorAll('.admin-only').forEach(el => el.style.display = 'none');
+    }
+
+    const KEY_OPTIONS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+    const FLAT_TO_SHARP = { Db: 'C#', Eb: 'D#', Gb: 'F#', Ab: 'G#', Bb: 'A#' };
+    const LOCAL_KEY_STORAGE = `kitteens_schedule_keys_${jadwalId}`;
+
+    function normalizeKeyNote(rawKey) {
+        const clean = String(rawKey || '').trim();
+        if (!clean) return 'C';
+        const mapped = FLAT_TO_SHARP[clean] || clean;
+        return KEY_OPTIONS.includes(mapped) ? mapped : 'C';
+    }
+
+    function getSavedScheduleKeys() {
+        try {
+            const raw = localStorage.getItem(LOCAL_KEY_STORAGE);
+            return raw ? JSON.parse(raw) : {};
+        } catch (_) {
+            return {};
+        }
+    }
+
+    function saveScheduleKeysToLocal(daftarLagu = []) {
+        try {
+            const map = {};
+            daftarLagu.forEach((item, idx) => {
+                const sId = item.id_lagu || item.id;
+                if (sId && item.nada_dasar) {
+                    map[`${idx}_${sId}`] = normalizeKeyNote(item.nada_dasar);
+                }
+            });
+            localStorage.setItem(LOCAL_KEY_STORAGE, JSON.stringify(map));
+        } catch (_) { }
+    }
+
+    function applySavedScheduleKeys(daftarLagu = []) {
+        const savedMap = getSavedScheduleKeys();
+        daftarLagu.forEach((item, idx) => {
+            if (item.has_custom_key) return;
+            const sId = item.id_lagu || item.id;
+            const localKey = savedMap[`${idx}_${sId}`];
+            if (localKey) {
+                item.nada_dasar = localKey;
+            }
+        });
+    }
+
+    // Mengecek apakah user yang sedang login dijadwalkan sebagai Worship Leader pada jadwal ini
+    function isUserScheduledAsWorshipLeader(jadwal, userId, userName) {
+        if (!jadwal) return false;
+        const cleanName = (userName || '').trim().toLowerCase();
+
+        // 1. Cek dari objek tim_pelayanan_id.worship_leader
+        if (userId && jadwal.tim_pelayanan_id && Number(jadwal.tim_pelayanan_id.worship_leader) === Number(userId)) {
+            return true;
+        }
+
+        // 2. Cek dari objek tim_pelayanan.worship_leader
+        if (cleanName && jadwal.tim_pelayanan && String(jadwal.tim_pelayanan.worship_leader || '').trim().toLowerCase() === cleanName) {
+            return true;
+        }
+
+        // 3. Cek dari array petugas (jadwal_tugas) yang perannya Worship Leader
+        if (Array.isArray(jadwal.petugas)) {
+            const foundWl = jadwal.petugas.some(p => {
+                const roleKey = (p.role_key || '').toLowerCase();
+                const peranName = (p.peran || '').trim().toLowerCase();
+                const isWlRole = roleKey === 'worship_leader' || peranName === 'worship leader' || peranName === 'wl';
+                if (!isWlRole) return false;
+                if (userId && Number(p.id_pengguna) === Number(userId)) return true;
+                if (cleanName && (p.nama_lengkap || '').trim().toLowerCase() === cleanName) return true;
+                return false;
+            });
+            if (foundWl) return true;
+        }
+
+        return false;
     }
 
     // --- 4. VARIABEL PENYIMPAN DATA (STATE) ---
     let currentJadwal = null;
     let allSongs = [];
-    let choicesInstance = null;
+    let pendingSongsToAdd = []; // Array sementara untuk memilih banyak lagu sekaligus sebelum disimpan
     let activeIzinChat = null;
 
     // --- 5. TANGKAP ELEMEN-ELEMEN TAMPILAN (DOM) ---
@@ -55,8 +134,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const btnTambahLagu = document.getElementById('btn-tambah-lagu');
     const formTambahLagu = document.getElementById('form-tambah-lagu');
-    const selectLagu = document.getElementById('select-lagu');
-    const selectKey = document.getElementById('select-key');
+    const searchBankLaguInput = document.getElementById('search-bank-lagu');
+    const filterBankLaguKategori = document.getElementById('filter-bank-lagu-kategori');
+    const bankLaguPickerList = document.getElementById('bank-lagu-picker-list');
+    const selectedSongsSection = document.getElementById('selected-songs-section');
+    const selectedSongsQueue = document.getElementById('selected-songs-queue');
+    const selectedSongsCountBadge = document.getElementById('selected-songs-count');
     const btnSubmitLagu = document.getElementById('btn-submit-lagu');
     const btnCancelLagu = document.getElementById('btn-cancel-lagu');
 
@@ -76,15 +159,27 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             currentJadwal = dataJadwal.data;
+            if (Array.isArray(currentJadwal.daftar_lagu)) {
+                applySavedScheduleKeys(currentJadwal.daftar_lagu);
+            }
 
-            // Langkah B: Jika user berhak mengelola lagu, ambil seluruh data lagu dari bank lagu
+            // Cek apakah pengguna yang sedang login adalah Servant yang terpilih sebagai Worship Leader pada jadwal ini
+            const { userId: currUid, userName: currUname } = await getCurrentUserInfo();
+            const isAssignedWlOnThisJadwal = isUserScheduledAsWorshipLeader(currentJadwal, currUid, currUname);
+            canManageLaguJadwal = isAdminOrWp || isAssignedWlOnThisJadwal;
+
+            document.querySelectorAll('.admin-only').forEach(el => {
+                el.style.display = canManageLaguJadwal ? '' : 'none';
+            });
+
+            // Langkah B: Jika user berhak mengelola lagu (Admin, WP, atau Servant yang menjadi WL di jadwal ini), ambil seluruh data lagu dari bank lagu
             if (canManageLaguJadwal) {
                 const resLagu = await fetch('/api/lagu');
                 const dataLagu = await resLagu.json();
 
                 if (dataLagu.success) {
-                    allSongs = dataLagu.data;
-                    initChoices();
+                    allSongs = dataLagu.data || [];
+                    renderMultiSongPicker();
                 }
             }
 
@@ -108,34 +203,155 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // ==============================================================================================
-    // FUNGSI INISIALISASI DROPDOWN PENCARIAN LAGU (CHOICES.JS)
+    // FUNGSI MULTI-PICKER BANK LAGU (PILIH BEBERAPA LAGU SEKALIGUS & ATUR NADA DASAR)
     // ==============================================================================================
-    function initChoices() {
-        const options = allSongs.map(lagu => ({
-            value: lagu.id_lagu || lagu.id,
-            label: `${lagu.judul_lagu || lagu.judul} - ${lagu.pengarang || lagu.penyanyi || 'Tanpa Penyanyi'} (Key Asli: ${lagu.nada_dasar || '-'})`
-        }));
+    function renderMultiSongPicker() {
+        if (!bankLaguPickerList) return;
 
-        selectLagu.innerHTML = '';
+        const searchTerm = searchBankLaguInput ? searchBankLaguInput.value.trim().toLowerCase() : '';
+        const selectedCat = filterBankLaguKategori ? filterBankLaguKategori.value : 'all';
 
-        choicesInstance = new Choices(selectLagu, {
-            searchEnabled: true,
-            itemSelectText: '',
-            shouldSort: false,
-            choices: [
-                { value: '', label: 'Cari Nama Lagu', placeholder: true },
-                ...options
-            ]
+        const existingIds = new Set(
+            (currentJadwal && Array.isArray(currentJadwal.daftar_lagu) ? currentJadwal.daftar_lagu : [])
+                .map(s => String(s.id_lagu || s.id))
+        );
+
+        const filtered = allSongs.filter(lagu => {
+            const title = (lagu.judul_lagu || lagu.judul || '').toLowerCase();
+            const artist = (lagu.pengarang || lagu.penyanyi || '').toLowerCase();
+            const cat = lagu.kategori || 'Worship';
+            const matchSearch = !searchTerm || title.includes(searchTerm) || artist.includes(searchTerm);
+            const matchCat = selectedCat === 'all' || cat === selectedCat;
+            return matchSearch && matchCat;
         });
 
-        selectLagu.addEventListener('change', (e) => {
-            const selectedId = e.target.value;
-            const lagu = allSongs.find(l => String(l.id_lagu || l.id) === String(selectedId));
+        if (filtered.length === 0) {
+            bankLaguPickerList.innerHTML = '<div class="empty-lagu" style="padding: 16px;">Lagu tidak ditemukan.</div>';
+            return;
+        }
 
-            if (lagu && lagu.nada_dasar) {
-                selectKey.value = lagu.nada_dasar;
+        bankLaguPickerList.innerHTML = '';
+
+        filtered.forEach(lagu => {
+            const songId = String(lagu.id_lagu || lagu.id);
+            const judul = lagu.judul_lagu || lagu.judul || 'Tanpa Judul';
+            const penyanyi = lagu.pengarang || lagu.penyanyi || 'Unknown Artist';
+            const origKey = (lagu.nada_dasar || '-').trim() || '-';
+            const isPicked = pendingSongsToAdd.some(p => String(p.id_lagu) === songId);
+            const isAlreadyInSchedule = existingIds.has(songId);
+
+            const row = document.createElement('div');
+            row.className = `picker-song-row${isPicked ? ' selected' : ''}`;
+            row.innerHTML = `
+                <div class="picker-song-left">
+                    <div class="picker-checkbox">
+                        ${isPicked ? '<i class="ph-bold ph-check"></i>' : ''}
+                    </div>
+                    <div class="picker-song-info">
+                        <span class="picker-song-title">${escapeHtmlIzin(judul)}</span>
+                        <span class="picker-song-artist">${escapeHtmlIzin(penyanyi)}</span>
+                    </div>
+                </div>
+                <div class="picker-song-right">
+                    ${isAlreadyInSchedule ? '<span class="picker-in-schedule-tag">Di jadwal</span>' : ''}
+                    <span class="picker-orig-key">Asli: ${escapeHtmlIzin(origKey)}</span>
+                </div>
+            `;
+
+            row.addEventListener('click', () => {
+                togglePendingSong(lagu);
+            });
+
+            bankLaguPickerList.appendChild(row);
+        });
+    }
+
+    function togglePendingSong(lagu) {
+        const songId = String(lagu.id_lagu || lagu.id);
+        const existingIdx = pendingSongsToAdd.findIndex(p => String(p.id_lagu) === songId);
+
+        if (existingIdx !== -1) {
+            pendingSongsToAdd.splice(existingIdx, 1);
+        } else {
+            const origKey = normalizeKeyNote(lagu.nada_dasar);
+            pendingSongsToAdd.push({
+                id_lagu: lagu.id_lagu || lagu.id,
+                judul: lagu.judul_lagu || lagu.judul || 'Tanpa Judul',
+                judul_lagu: lagu.judul_lagu || lagu.judul || 'Tanpa Judul',
+                nada_dasar: origKey,
+                nada_dasar_asli: (lagu.nada_dasar || '').trim()
+            });
+        }
+
+        renderMultiSongPicker();
+        renderPendingSongsQueue();
+    }
+
+    function renderPendingSongsQueue() {
+        const count = pendingSongsToAdd.length;
+        if (selectedSongsCountBadge) {
+            selectedSongsCountBadge.textContent = `${count} dipilih`;
+        }
+        if (btnSubmitLagu) {
+            btnSubmitLagu.textContent = count > 0 ? `Masukkan ${count} Lagu` : 'Masukkan Lagu';
+        }
+        if (!selectedSongsSection || !selectedSongsQueue) return;
+
+        if (count === 0) {
+            selectedSongsSection.style.display = 'none';
+            selectedSongsQueue.innerHTML = '';
+            return;
+        }
+
+        selectedSongsSection.style.display = 'block';
+        selectedSongsQueue.innerHTML = '';
+        const baseNumber = (currentJadwal && Array.isArray(currentJadwal.daftar_lagu)) ? currentJadwal.daftar_lagu.length : 0;
+
+        pendingSongsToAdd.forEach((song, idx) => {
+            const itemEl = document.createElement('div');
+            itemEl.className = 'pending-song-item';
+            const currentKey = normalizeKeyNote(song.nada_dasar);
+
+            itemEl.innerHTML = `
+                <div class="pending-song-left">
+                    <span class="pending-song-num">#${baseNumber + idx + 1}</span>
+                    <span class="pending-song-name" title="${escapeHtmlIzin(song.judul)}">${escapeHtmlIzin(song.judul)}</span>
+                </div>
+                <div class="pending-song-controls">
+                    <select class="pending-key-select" data-pending-idx="${idx}" title="Pilih Nada Dasar">
+                        ${KEY_OPTIONS.map(k => `<option value="${k}" ${k === currentKey ? 'selected' : ''}>${k}</option>`).join('')}
+                    </select>
+                    <button type="button" class="btn-remove-pending" data-pending-idx="${idx}" title="Hapus dari pilihan">
+                        <i class="ph-bold ph-x"></i>
+                    </button>
+                </div>
+            `;
+
+            const keySel = itemEl.querySelector('.pending-key-select');
+            if (keySel) {
+                keySel.addEventListener('change', (e) => {
+                    pendingSongsToAdd[idx].nada_dasar = e.target.value;
+                });
             }
+
+            const btnRem = itemEl.querySelector('.btn-remove-pending');
+            if (btnRem) {
+                btnRem.addEventListener('click', () => {
+                    pendingSongsToAdd.splice(idx, 1);
+                    renderMultiSongPicker();
+                    renderPendingSongsQueue();
+                });
+            }
+
+            selectedSongsQueue.appendChild(itemEl);
         });
+    }
+
+    if (searchBankLaguInput) {
+        searchBankLaguInput.addEventListener('input', renderMultiSongPicker);
+    }
+    if (filterBankLaguKategori) {
+        filterBankLaguKategori.addEventListener('change', renderMultiSongPicker);
     }
 
     // ==============================================================================================
@@ -223,19 +439,33 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             const namaJudul = lagu.judul_lagu || lagu.judul || 'Tanpa Judul';
             const laguIdRef = lagu.id_lagu || lagu.id || '';
+            const currentKeyVal = normalizeKeyNote(lagu.nada_dasar);
+            const rawOrigKey = (lagu.nada_dasar_asli || '').trim();
+            const normalizedOrigKey = rawOrigKey ? normalizeKeyNote(rawOrigKey) : '';
+            const showTransposedNote = normalizedOrigKey && normalizedOrigKey !== currentKeyVal;
+
+            const keyDisplayHtml = canManageLaguJadwal
+                ? `<select class="lagu-key-select" data-index="${index}" title="Klik untuk ubah nada dasar pada jadwal ini">
+                    ${KEY_OPTIONS.map(k => `<option value="${k}" ${k === currentKeyVal ? 'selected' : ''}>${k}</option>`).join('')}
+                   </select>`
+                : `<div class="lagu-key">${currentKeyVal || '-'}</div>`;
+
             item.innerHTML = `
-                <div style="display:flex; align-items:center; gap: 12px;">
-                    <span style="font-weight:bold; color:#3182ce;">${index + 1}</span>
-                    <span class="lagu-title">${namaJudul}</span>
+                <div style="display:flex; align-items:center; gap: 12px; min-width: 0; flex: 1;">
+                    <span style="font-weight:bold; color:#3182ce; flex-shrink: 0;">${index + 1}</span>
+                    <div class="lagu-title-group">
+                        <span class="lagu-title">${escapeHtmlIzin(namaJudul)}</span>
+                        ${showTransposedNote ? `<span class="lagu-orig-note">Nada asli: ${escapeHtmlIzin(rawOrigKey)}</span>` : ''}
+                    </div>
                 </div>
                 <div class="lagu-actions">
-                    <div class="lagu-key">${lagu.nada_dasar || '-'}</div>
+                    ${keyDisplayHtml}
                     ${btnDelete}
                 </div>
             `;
 
             item.addEventListener('click', (e) => {
-                if (e.target.closest('.btn-remove-lagu')) return;
+                if (e.target.closest('.btn-remove-lagu') || e.target.closest('.lagu-key-select')) return;
                 window.location.href = `/detail-lagu.html?id=${laguIdRef}&jadwal_id=${jadwalId}&index=${index}`;
             });
 
@@ -243,6 +473,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
 
         if (canManageLaguJadwal) {
+            document.querySelectorAll('.lagu-key-select').forEach(sel => {
+                sel.addEventListener('click', (e) => e.stopPropagation());
+                sel.addEventListener('change', async (e) => {
+                    const idx = parseInt(e.currentTarget.getAttribute('data-index'), 10);
+                    const newKey = e.currentTarget.value;
+                    await updateKeyLaguJadwal(idx, newKey);
+                });
+            });
+
             document.querySelectorAll('.btn-remove-lagu').forEach(btn => {
                 btn.addEventListener('click', async (e) => {
                     const idx = e.currentTarget.getAttribute('data-index');
@@ -258,12 +497,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // ==============================================================================================
-    // INTERAKSI FORMULIR TAMBAH LAGU (BUKA / TUTUP FORM)
+    // INTERAKSI FORMULIR TAMBAH LAGU (BUKA / TUTUP FORM MULTI-LAGU)
     // ==============================================================================================
     if (btnTambahLagu) {
         btnTambahLagu.addEventListener('click', () => {
             formTambahLagu.style.display = 'block';
             btnTambahLagu.style.display = 'none';
+            pendingSongsToAdd = [];
+            if (searchBankLaguInput) searchBankLaguInput.value = '';
+            if (filterBankLaguKategori) filterBankLaguKategori.value = 'all';
+            renderMultiSongPicker();
+            renderPendingSongsQueue();
+            if (searchBankLaguInput) searchBankLaguInput.focus();
         });
     }
 
@@ -271,39 +516,37 @@ document.addEventListener('DOMContentLoaded', async () => {
         btnCancelLagu.addEventListener('click', () => {
             formTambahLagu.style.display = 'none';
             btnTambahLagu.style.display = 'block';
-            if (choicesInstance) choicesInstance.setChoiceByValue('');
+            pendingSongsToAdd = [];
+            renderPendingSongsQueue();
         });
     }
 
     // ==============================================================================================
-    // MEMPROSES PENAMBAHAN LAGU KE DALAM JADWAL
+    // MEMPROSES PENAMBAHAN BEBERAPA LAGU SEKALIGUS KE DALAM JADWAL
     // ==============================================================================================
     if (btnSubmitLagu) {
         btnSubmitLagu.addEventListener('click', async () => {
-            const selectedId = selectLagu.value;
-            const selectedKey = selectKey.value;
-
-            if (!selectedId) {
+            if (pendingSongsToAdd.length === 0) {
                 if (window.showPopupAlert) {
-                    window.showPopupAlert('Silakan pilih lagu terlebih dahulu.', 'warning');
+                    window.showPopupAlert('Silakan pilih minimal 1 lagu terlebih dahulu.', 'warning');
                 } else {
-                    alert("Silakan pilih lagu terlebih dahulu.");
+                    alert("Silakan pilih minimal 1 lagu terlebih dahulu.");
                 }
                 return;
             }
 
-            const laguData = allSongs.find(l => String(l.id_lagu || l.id) === String(selectedId));
-            if (!laguData) return;
-
-            const newLaguObj = {
-                id_lagu: laguData.id_lagu || laguData.id,
-                judul: laguData.judul_lagu || laguData.judul,
-                judul_lagu: laguData.judul_lagu || laguData.judul,
-                nada_dasar: selectedKey
-            };
-
-            const daftarLaguSekarang = currentJadwal.daftar_lagu || [];
-            daftarLaguSekarang.push(newLaguObj);
+            const existingSongs = Array.isArray(currentJadwal.daftar_lagu) ? [...currentJadwal.daftar_lagu] : [];
+            const addedCount = pendingSongsToAdd.length;
+            const daftarLaguBaru = [
+                ...existingSongs,
+                ...pendingSongsToAdd.map(s => ({
+                    id_lagu: s.id_lagu,
+                    judul: s.judul,
+                    judul_lagu: s.judul_lagu,
+                    nada_dasar: normalizeKeyNote(s.nada_dasar),
+                    nada_dasar_asli: s.nada_dasar_asli || ''
+                }))
+            ];
 
             btnSubmitLagu.disabled = true;
             btnSubmitLagu.textContent = 'Menyimpan...';
@@ -312,17 +555,21 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const res = await fetch(`/api/jadwal/${jadwalId}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ daftar_lagu: daftarLaguSekarang })
+                    body: JSON.stringify({ daftar_lagu: daftarLaguBaru })
                 });
 
                 const data = await res.json();
 
                 if (data.success) {
-                    currentJadwal.daftar_lagu = daftarLaguSekarang;
+                    currentJadwal.daftar_lagu = daftarLaguBaru;
+                    saveScheduleKeysToLocal(daftarLaguBaru);
                     renderDaftarLagu();
                     btnCancelLagu.click();
                     if (window.showPopupAlert) {
-                        window.showPopupAlert('Lagu Berhasil Ditambahkan', 'success');
+                        const msg = addedCount > 1
+                            ? `${addedCount} Lagu Berhasil Ditambahkan`
+                            : 'Lagu Berhasil Ditambahkan';
+                        window.showPopupAlert(msg, 'success');
                     }
                 } else {
                     if (window.showPopupAlert) {
@@ -333,12 +580,49 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             } catch (err) {
                 console.error(err);
-                alert('Terjadi kesalahan saat menyimpan.');
+                if (window.showPopupAlert) {
+                    window.showPopupAlert('Terjadi kesalahan saat menyimpan.', 'error');
+                } else {
+                    alert('Terjadi kesalahan saat menyimpan.');
+                }
             } finally {
                 btnSubmitLagu.disabled = false;
-                btnSubmitLagu.textContent = 'Masukkan';
+                btnSubmitLagu.textContent = pendingSongsToAdd.length > 0 ? `Masukkan ${pendingSongsToAdd.length} Lagu` : 'Masukkan Lagu';
             }
         });
+    }
+
+    // ==============================================================================================
+    // FUNGSI MENGUBAH NADA DASAR LAGU PADA JADWAL INI (SETELAH LAGU DITAMBAHKAN)
+    // ==============================================================================================
+    async function updateKeyLaguJadwal(index, newKey) {
+        const daftarLaguSekarang = currentJadwal.daftar_lagu || [];
+        if (!daftarLaguSekarang[index]) return;
+
+        daftarLaguSekarang[index].nada_dasar = normalizeKeyNote(newKey);
+        saveScheduleKeysToLocal(daftarLaguSekarang);
+
+        try {
+            const res = await fetch(`/api/jadwal/${jadwalId}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ daftar_lagu: daftarLaguSekarang })
+            });
+            const data = await res.json();
+
+            if (data.success) {
+                currentJadwal.daftar_lagu = daftarLaguSekarang;
+                renderDaftarLagu();
+                if (window.showPopupAlert) {
+                    window.showPopupAlert('Nada Dasar Lagu Berhasil Diperbaharui', 'success');
+                }
+            }
+        } catch (err) {
+            console.error(err);
+            if (window.showPopupAlert) {
+                window.showPopupAlert('Gagal memperbarui nada dasar lagu.', 'error');
+            }
+        }
     }
 
     // ==============================================================================================
@@ -358,6 +642,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (data.success) {
                 currentJadwal.daftar_lagu = daftarLaguSekarang;
+                saveScheduleKeysToLocal(daftarLaguSekarang);
                 renderDaftarLagu();
                 if (window.showPopupAlert) {
                     window.showPopupAlert('Lagu Berhasil Dihapus', 'success');
