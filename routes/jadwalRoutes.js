@@ -286,6 +286,16 @@ router.post('/', async (req, res) => {
         });
     }
 
+    // Validasi agar tidak bisa membuat jadwal baru pada tanggal & jam yang sudah lewat (WIB / UTC+7)
+    const cleanDateOnly = String(finalTanggal).includes('T') ? String(finalTanggal).split('T')[0] : String(finalTanggal).trim();
+    const scheduleDateTimeWib = new Date(`${cleanDateOnly}T${finalWaktu}+07:00`);
+    if (!isNaN(scheduleDateTimeWib.getTime()) && scheduleDateTimeWib.getTime() <= Date.now()) {
+        return res.status(400).json({
+            success: false,
+            message: 'Tidak bisa menambahkan jadwal di waktu yang sudah lewat. Silakan pilih tanggal dan jam mendatang.'
+        });
+    }
+
     try {
         // Ambil ID tertinggi saat ini untuk ID sequence jika diperlukan
         let nextId = 1;

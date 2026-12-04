@@ -944,6 +944,24 @@ async function handleFormSubmit(e) {
         return;
     }
 
+    //tentukan apakah aksi ini adalah edit (jika ID ada) atau tambah baru (jika ID kosong)
+    const isEdit = Boolean(id);
+
+    //validasi waktu lampau saat menambah jadwal baru (dihitung berdasarkan current time sekarang)
+    if (!isEdit) {
+        const scheduleDateTime = getJadwalDateTime({ tanggal, waktu });
+        const now = new Date();
+        if (scheduleDateTime && scheduleDateTime.getTime() <= now.getTime()) {
+            const msg = 'Tidak bisa menambahkan jadwal di waktu yang sudah lewat. Silakan pilih tanggal dan jam mendatang.';
+            if (window.showPopupAlert) {
+                window.showPopupAlert(msg, 'error', 2800);
+            } else {
+                alert(msg);
+            }
+            return;
+        }
+    }
+
     //kumpulkan nama-nama pelayan dari ke-12 kotak dropdown
     const tim_pelayanan = {};
     Object.entries(TIM_SELECT_IDS).forEach(([roleKey, selectId]) => {
@@ -970,8 +988,6 @@ async function handleFormSubmit(e) {
         waktu
     };
 
-    //tentukan apakah aksi ini adalah edit (jika ID ada) atau tambah baru (jika ID kosong)
-    const isEdit = Boolean(id);
     const url = isEdit ? `/api/jadwal/${id}` : '/api/jadwal'; //url endpoint API yang dituju
     const method = isEdit ? 'PUT' : 'POST';                 //metode HTTP (PUT untuk edit, POST untuk baru)
 
